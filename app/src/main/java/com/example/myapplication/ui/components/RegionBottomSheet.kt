@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -52,13 +53,16 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Bottom Sheet Analisis Demografi Wilayah:
- * Menampilkan pemilih cepat wilayah, nama & gambaran umum wilayah,
- * luas wilayah (km²), jumlah penduduk & kepadatan, grafik indikator perbandingan terhadap rata-rata,
- * serta kartu rekomendasi desa sekitar yang dapat diklik untuk memindahkan kamera peta.
+ * Bottom Sheet POP-u Map (Population Maps):
+ * Menampilkan pencarian cepat 15 kecamatan, Nama Kecamatan & Gambaran Wilayah,
+ * Luas Wilayah (km²), Jumlah Penduduk, Kepadatan (jiwa/km²),
+ * perbandingan langsung terhadap rata-rata 15 kecamatan,
+ * serta daftar kartu rekomendasi kecamatan sekitar yang bisa diklik untuk mengarahkan kamera peta.
  */
 @Composable
 fun RegionBottomSheetContent(
+    isLoading: Boolean,
+    errorMessage: String?,
     regions: List<Region>,
     regionStatuses: Map<String, DensityStatus>,
     selectedRegion: Region?,
@@ -69,7 +73,9 @@ fun RegionBottomSheetContent(
     onRecommendationClick: (RegionRecommendation) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val numberFormat = remember { NumberFormat.getNumberInstance(Locale("id", "ID")) }
+    val numberFormat = remember {
+        NumberFormat.getNumberInstance(Locale.forLanguageTag("id-ID"))
+    }
 
     Column(
         modifier = modifier
@@ -88,7 +94,7 @@ fun RegionBottomSheetContent(
                 .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f))
         )
 
-        // Header Judul Aplikasi
+        // Header Judul Aplikasi POP-u Map
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -96,13 +102,13 @@ fun RegionBottomSheetContent(
         ) {
             Column {
                 Text(
-                    text = "TrackSum Demografi",
+                    text = "POP-u Map",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = "Pemetaan Kepadatan & Rekomendasi Pemerataan Wilayah",
+                    text = "Population Maps • 15 Kecamatan Kabupaten Bandung",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -111,15 +117,15 @@ fun RegionBottomSheetContent(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Pencarian cepat desa/wilayah
+        // Pencarian cepat kecamatan
         OutlinedTextField(
             value = searchQuery,
             onValueChange = onSearchQueryChange,
-            placeholder = { Text("Cari desa atau kelurahan...", fontSize = 13.sp) },
+            placeholder = { Text("Cari kecamatan di Kabupaten Bandung...", fontSize = 13.sp) },
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Default.Search,
-                    contentDescription = "Cari wilayah",
+                    contentDescription = "Cari kecamatan",
                     modifier = Modifier.size(18.dp)
                 )
             },
@@ -141,7 +147,7 @@ fun RegionBottomSheetContent(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Pemilih Cepat Wilayah (Chips dengan indikator warna Padat/Lengang)
+        // Pemilih Cepat 15 Kecamatan (Chips dengan indikator warna Padat/Lengang)
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
@@ -160,7 +166,7 @@ fun RegionBottomSheetContent(
                     onClick = { onSelectRegion(region) },
                     label = {
                         Text(
-                            text = region.name,
+                            text = region.name.removePrefix("Kecamatan "),
                             fontSize = 12.sp,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                         )
@@ -182,145 +188,178 @@ fun RegionBottomSheetContent(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        if (selectedRegion == null || analysisResult == null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
+        when {
+            isLoading -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator()
+                }
+            }
+
+            errorMessage != null -> {
                 Text(
-                    text = "Ketuk salah satu poligon wilayah pada peta untuk melihat analisis demografi.",
+                    text = errorMessage,
+                    color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    modifier = Modifier.padding(16.dp)
                 )
             }
-        } else {
-            val statusColor = if (analysisResult.status == DensityStatus.ABOVE_AVERAGE) {
-                Color(0xFFE53935)
-            } else {
-                Color(0xFF2E7D32)
-            }
 
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                // 1. Nama, Status Badge & Gambaran Umum Wilayah
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = statusColor.copy(alpha = 0.08f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = selectedRegion.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = statusColor
-                                ) {
-                                    Text(
-                                        text = analysisResult.status.label,
-                                        color = Color.White,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(6.dp))
-
-                            Text(
-                                text = selectedRegion.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                // 2. Kartu Metrik Utama: Luas Wilayah, Jumlah Penduduk, Kepadatan
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        DemographicMetricCard(
-                            icon = Icons.Default.Map,
-                            label = "Luas Wilayah",
-                            value = String.format(Locale.getDefault(), "%.1f km²", selectedRegion.areaKm2),
-                            accentColor = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        DemographicMetricCard(
-                            icon = Icons.Default.Groups,
-                            label = "Penduduk",
-                            value = "${numberFormat.format(selectedRegion.population)}",
-                            subValue = "jiwa",
-                            accentColor = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        DemographicMetricCard(
-                            icon = Icons.Default.Speed,
-                            label = "Kepadatan",
-                            value = numberFormat.format(selectedRegion.density.roundToInt()),
-                            subValue = "jiwa/km²",
-                            accentColor = statusColor,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
-                // 3. Grafik / Indikator Perbandingan terhadap Rata-Rata Keseluruhan
-                item {
-                    AverageComparisonChart(
-                        analysisResult = analysisResult,
-                        statusColor = statusColor,
-                        numberFormat = numberFormat
-                    )
-                }
-
-                // 4. Header & Penjelasan Rekomendasi Pemerataan Wilayah
-                item {
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-                    Spacer(modifier = Modifier.height(4.dp))
+            selectedRegion == null || analysisResult == null -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(
-                        text = analysisResult.summaryTitle,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = analysisResult.summaryMessage,
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "Ketuk salah satu poligon kecamatan pada peta untuk melihat analisis kepadatan dan rekomendasi pemerataan.",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
 
-                // 5. Daftar Kartu Rekomendasi Desa Sekitar (Klik -> Fokus Kamera Peta)
-                items(analysisResult.recommendations, key = { it.region.id }) { rec ->
-                    RegionRecommendationCard(
-                        recommendation = rec,
-                        onClick = { onRecommendationClick(rec) }
-                    )
+            else -> {
+                val statusColor = if (analysisResult.status == DensityStatus.ABOVE_AVERAGE) {
+                    Color(0xFFE53935)
+                } else {
+                    Color(0xFF2E7D32)
                 }
 
-                item {
-                    Spacer(modifier = Modifier.height(24.dp))
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    // 1. Nama Kecamatan, Kode, Status Badge & Gambaran Wilayah
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = statusColor.copy(alpha = 0.08f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = selectedRegion.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        if (selectedRegion.kodeKec.isNotBlank()) {
+                                            Text(
+                                                text = "Kode Wilayah: ${selectedRegion.kodeKec}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = statusColor
+                                    ) {
+                                        Text(
+                                            text = analysisResult.status.label,
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(6.dp))
+
+                                Text(
+                                    text = selectedRegion.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    // 2. Kartu Metrik Utama: Luas Wilayah, Jumlah Penduduk, Kepadatan
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            DemographicMetricCard(
+                                icon = Icons.Default.Map,
+                                label = "Luas Wilayah",
+                                value = String.format(Locale.getDefault(), "%.2f", selectedRegion.areaKm2),
+                                subValue = "km²",
+                                accentColor = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            DemographicMetricCard(
+                                icon = Icons.Default.Groups,
+                                label = "Jumlah Penduduk",
+                                value = numberFormat.format(selectedRegion.population),
+                                subValue = "jiwa",
+                                accentColor = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            DemographicMetricCard(
+                                icon = Icons.Default.Speed,
+                                label = "Kepadatan",
+                                value = numberFormat.format(selectedRegion.density.roundToInt()),
+                                subValue = "jiwa/km²",
+                                accentColor = statusColor,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    // 3. Perbandingan Langsung Terhadap Rata-Rata 15 Kecamatan
+                    item {
+                        AverageComparisonChart(
+                            analysisResult = analysisResult,
+                            statusColor = statusColor,
+                            numberFormat = numberFormat
+                        )
+                    }
+
+                    // 4. Header & Penjelasan Rekomendasi Pemerataan Wilayah
+                    item {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = analysisResult.summaryTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = analysisResult.summaryMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    // 5. Kartu Rekomendasi Kecamatan Sekitar (Klik -> Fokus Kamera Peta ke Centroid)
+                    items(analysisResult.recommendations, key = { it.region.id }) { rec ->
+                        RegionRecommendationCard(
+                            recommendation = rec,
+                            onClick = { onRecommendationClick(rec) }
+                        )
+                    }
+
+                    item {
+                        Spacer(modifier = Modifier.height(24.dp))
+                    }
                 }
             }
         }
@@ -375,7 +414,7 @@ private fun DemographicMetricCard(
 }
 
 /**
- * Grafik Batang Horizontal Perbandingan Wilayah Terpilih vs Rata-Rata Keseluruhan.
+ * Grafik Batang Horizontal Perbandingan Langsung Kecamatan Terpilih vs Rata-Rata 15 Kecamatan.
  */
 @Composable
 private fun AverageComparisonChart(
@@ -386,8 +425,8 @@ private fun AverageComparisonChart(
     val region = analysisResult.selectedRegion
     val averages = analysisResult.averages
 
-    val densityDeltaPct = ((analysisResult.densityRatioToAverage - 1.0) * 100).roundToInt()
-    val populationDeltaPct = ((analysisResult.populationRatioToAverage - 1.0) * 100).roundToInt()
+    val densityDeltaPct = analysisResult.densityDiffPercent.roundToInt()
+    val populationDeltaPct = analysisResult.populationDiffPercent.roundToInt()
 
     val maxDensityScale = maxOf(region.density, averages.averageDensity, 1.0)
     val maxPopScale = maxOf(region.population.toDouble(), averages.averagePopulation, 1.0)
@@ -404,18 +443,17 @@ private fun AverageComparisonChart(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Perbandingan Terhadap Rata-Rata (${averages.regionCount} Wilayah)",
+                text = "Perbandingan Langsung vs Rata-Rata ${averages.regionCount} Kecamatan",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
             )
 
-            // Indikator 1: Kepadatan Penduduk
             ComparisonBarItem(
                 title = "Kepadatan Penduduk",
                 regionLabel = region.name,
                 regionValueText = "${numberFormat.format(region.density.roundToInt())} jiwa/km²",
-                averageValueText = "Rata-rata: ${numberFormat.format(averages.averageDensity.roundToInt())} jiwa/km²",
+                averageValueText = "${numberFormat.format(averages.averageDensity.roundToInt())} jiwa/km²",
                 deltaPercent = densityDeltaPct,
                 regionFraction = (region.density / maxDensityScale).toFloat().coerceIn(0.05f, 1f),
                 averageFraction = (averages.averageDensity / maxDensityScale).toFloat().coerceIn(0.05f, 1f),
@@ -424,12 +462,11 @@ private fun AverageComparisonChart(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-            // Indikator 2: Jumlah Penduduk
             ComparisonBarItem(
                 title = "Jumlah Penduduk",
                 regionLabel = region.name,
                 regionValueText = "${numberFormat.format(region.population)} jiwa",
-                averageValueText = "Rata-rata: ${numberFormat.format(averages.averagePopulation.roundToInt())} jiwa",
+                averageValueText = "${numberFormat.format(averages.averagePopulation.roundToInt())} jiwa",
                 deltaPercent = populationDeltaPct,
                 regionFraction = (region.population / maxPopScale).toFloat().coerceIn(0.05f, 1f),
                 averageFraction = (averages.averagePopulation / maxPopScale).toFloat().coerceIn(0.05f, 1f),
@@ -477,7 +514,6 @@ private fun ComparisonBarItem(
             }
         }
 
-        // Bar Wilayah Terpilih
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -512,19 +548,18 @@ private fun ComparisonBarItem(
             }
         }
 
-        // Bar Rata-rata Keseluruhan
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Rata-Rata Wilayah",
+                    text = "Rata-Rata 15 Kecamatan",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = averageValueText.removePrefix("Rata-rata: "),
+                    text = averageValueText,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

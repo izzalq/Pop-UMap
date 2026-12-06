@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
@@ -24,29 +25,33 @@ import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.graphics.toColorInt
 import com.example.myapplication.data.model.DensityStatus
 import com.example.myapplication.data.model.Region
 import com.example.myapplication.data.model.RegionAnalysisResult
 import org.osmdroid.config.Configuration
-import org.osmdroid.events.MapEventsReceiver
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
-import org.osmdroid.views.overlay.MapEventsOverlay
+import org.osmdroid.views.overlay.FolderOverlay
 import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Overlay
 import org.osmdroid.views.overlay.Polygon
 import org.osmdroid.views.overlay.Polyline
 import java.io.File
 import java.util.Locale
+import kotlin.math.roundToInt
 
 // ==========================================================================================
 // KONFIGURASI API KEY CARTO RESMI (OSMDroid)
@@ -54,10 +59,13 @@ import java.util.Locale
 const val CARTO_API_KEY = "cb1_5cwh_1_27e4320b995fc25f59d07d59"
 
 /**
- * Layar Peta OSMDroid untuk Pemetaan Demografi Wilayah:
- * - Merender setiap wilayah sebagai Polygon dengan warna dinamis (Merah/Oranye = Padat, Hijau = Lengang).
- * - Menampilkan garis koneksi Haversine ke desa rekomendasi sekitar.
- * - Mendukung klik poligon maupun ketukan peta serta animasi kamera ke desa yang dipilih.
+ * Layar Peta OSMDroid untuk POP-u Map (15 Kecamatan Kabupaten Bandung):
+ * - Merender setiap kecamatan menggunakan `Polygon` atau `FolderOverlay` (untuk `MultiPolygon`)
+ *   dengan batas koordinat asli GeoJSON, garis tepi tegas (`strokeWidth = 3f`), dan warna isian
+ *   transparan berdasarkan status kepadatan.
+ * - Tidak memblokir gestur pan/zoom peta; hanya membuka/memperbarui Bottom Sheet saat poligon diklik.
+ * - Menampilkan highlight kuning/tebal pada kecamatan yang sedang diklik dan garis Haversine
+ *   ke 3 kecamatan rekomendasi terdekat.
  */
 @Composable
 fun MapScreen(
@@ -69,14 +77,14 @@ fun MapScreen(
     cameraMoveRequestId: Long,
     fitAllRequestId: Long,
     onRegionClick: (Region) -> Unit,
-    onMapTap: (Double, Double) -> Unit,
     onFitAllClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val latestOnRegionClick by rememberUpdatedState(onRegionClick)
 
     remember(context) {
-        val sharedPrefs = context.getSharedPreferences("tracksum_osmdroid_pref", Context.MODE_PRIVATE)
+        val sharedPrefs = context.getSharedPreferences("popumap_osmdroid_pref", Context.MODE_PRIVATE)
         val osmdroidDir = File(context.cacheDir, "osmdroid")
         val purgeTag = "cache_purge_carto_auth_v5"
         val isPurged = sharedPrefs.getBoolean(purgeTag, false)
@@ -87,7 +95,7 @@ fun MapScreen(
 
         Configuration.getInstance().apply {
             load(context, sharedPrefs)
-            userAgentValue = "TrackSum-Demografi-Bandung/1.0 (android-app)"
+            userAgentValue = "PopUMap-Bandung-Demografi/1.0 (android-app)"
             osmdroidBasePath = osmdroidDir
             osmdroidTileCache = File(osmdroidDir, "tiles")
         }
@@ -95,7 +103,7 @@ fun MapScreen(
     }
 
     val activeTileSource = remember(CARTO_API_KEY) {
-        if (CARTO_API_KEY.isNotBlank() && CARTO_API_KEY != "APIKEY_CARTO") {
+        if (CARTO_API_KEY.isNotBlank()) {
             XYTileSource(
                 "CartoVoyagerAuth_" + CARTO_API_KEY.hashCode(),
                 1, 20, 256, ".png?key=$CARTO_API_KEY",
@@ -117,8 +125,8 @@ fun MapScreen(
             setTileSource(activeTileSource)
             setMultiTouchControls(true)
             zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
-            controller.setZoom(13.0)
-            controller.setCenter(GeoPoint(-6.8780, 107.6260))
+            controller.setZoom(11.3)
+            controller.setCenter(GeoPoint(-7.0350, 107.7650))
         }
     }
 
@@ -134,90 +142,106 @@ fun MapScreen(
         }
     }
 
-    // Render ulang Polygon wilayah, garis koneksi rekomendasi, dan Marker label
-    LaunchedEffect(regions, selectedRegion?.id, analysisResult, regionStatuses) {
+    // Cache overlay poligon per kecamatan agar 31.000+ titik GeoJSON tidak dibuat ulang setiap klik
+    val regionPolygonsCache = remember { mutableMapOf<String, List<Polygon>>() }
+    val dynamicOverlays = remember { mutableListOf<Overlay>() }
+
+    // Bangun overlay Polygon / FolderOverlay sekali ketika daftar `regions` berubah
+    LaunchedEffect(regions) {
         mapView.overlays.clear()
+        regionPolygonsCache.clear()
+        dynamicOverlays.clear()
 
-        // 1. Listener ketukan peta (fallback jika pengguna mengetuk luar/dalam poligon)
-        val eventsOverlay = MapEventsOverlay(object : MapEventsReceiver {
-            override fun singleTapConfirmedHelper(p: GeoPoint): Boolean {
-                onMapTap(p.latitude, p.longitude)
-                return true
+        for (region in regions) {
+            val childPolygons = region.polygons.map { ringPoints ->
+                Polygon(mapView).apply {
+                    points = ringPoints
+                    title = region.name
+                    snippet = "${region.density.roundToInt()} jiwa/km²"
+                    setOnClickListener { _, _, _ ->
+                        latestOnRegionClick(region)
+                        true
+                    }
+                }
             }
 
-            override fun longPressHelper(p: GeoPoint): Boolean {
-                onMapTap(p.latitude, p.longitude)
-                return true
+            regionPolygonsCache[region.id] = childPolygons
+
+            if (childPolygons.size > 1) {
+                // MultiPolygon: bungkus ke dalam FolderOverlay agar seluruh bagian kecamatan terkelola rapi
+                val folder = FolderOverlay().apply {
+                    name = region.name
+                    childPolygons.forEach { add(it) }
+                }
+                mapView.overlays.add(folder)
+            } else {
+                childPolygons.firstOrNull()?.let { mapView.overlays.add(it) }
             }
-        })
-        mapView.overlays.add(eventsOverlay)
+        }
+
+        mapView.invalidate()
+    }
+
+    // Perbarui warna poligon, highlight kuning saat diklik, garis Haversine, dan badge centroid
+    LaunchedEffect(regions, selectedRegion?.id, analysisResult, regionStatuses) {
+        if (regions.isEmpty()) return@LaunchedEffect
+
+        // Hapus overlay dinamis sebelumnya (garis koneksi & marker centroid)
+        if (dynamicOverlays.isNotEmpty()) {
+            mapView.overlays.removeAll(dynamicOverlays.toSet())
+            dynamicOverlays.clear()
+        }
 
         val recommendedIds = analysisResult?.recommendations?.map { it.region.id }?.toSet() ?: emptySet()
 
-        // 2. Render Polygon untuk setiap wilayah dengan kode warna dinamis
+        // 1. Update style warna & ketebalan garis tepi tiap poligon kecamatan
         for (region in regions) {
             val status = regionStatuses[region.id] ?: DensityStatus.BELOW_AVERAGE
             val isSelected = selectedRegion?.id == region.id
             val isRecommended = region.id in recommendedIds
 
             val fillHex = when {
-                isSelected && status == DensityStatus.ABOVE_AVERAGE -> "#99E53935"
-                isSelected && status == DensityStatus.BELOW_AVERAGE -> "#9943A047"
-                isRecommended && status == DensityStatus.BELOW_AVERAGE -> "#7566BB6A"
-                isRecommended && status == DensityStatus.ABOVE_AVERAGE -> "#75FB8C00"
+                isSelected -> status.polygonSelectedFillHex
+                isRecommended && status == DensityStatus.BELOW_AVERAGE -> "#7343A047"
+                isRecommended && status == DensityStatus.ABOVE_AVERAGE -> "#73FB8C00"
                 else -> status.polygonFillHex
             }
-
             val strokeHex = when {
-                isSelected -> "#1A237E"
-                isRecommended -> "#FF8F00"
+                isSelected -> "#FFD600" // Highlight kuning tegas saat sedang diklik
+                isRecommended -> "#1565C0"
                 else -> status.polygonStrokeHex
             }
-
-            val polygon = Polygon(mapView).apply {
-                points = region.polygonPoints.map { GeoPoint(it.latitude, it.longitude) }
-                fillPaint.color = android.graphics.Color.parseColor(fillHex)
-                outlinePaint.color = android.graphics.Color.parseColor(strokeHex)
-                outlinePaint.strokeWidth = when {
-                    isSelected -> 8f
-                    isRecommended -> 6f
-                    else -> 3.5f
-                }
-                title = region.name
-                snippet = "${status.label} • ${region.density.toInt()} jiwa/km²"
-                setOnClickListener { _, _, _ ->
-                    onRegionClick(region)
-                    true
-                }
+            val strokeWidthPx = when {
+                isSelected -> 7f
+                isRecommended -> 4.5f
+                else -> 3f
             }
-            mapView.overlays.add(polygon)
+
+            regionPolygonsCache[region.id]?.forEach { polygon ->
+                polygon.fillPaint.color = fillHex.toColorInt()
+                polygon.outlinePaint.color = strokeHex.toColorInt()
+                polygon.outlinePaint.strokeWidth = strokeWidthPx
+            }
         }
 
-        // 3. Gambar garis penghubung putus-putus ke desa rekomendasi sekitar
+        // 2. Gambar garis penghubung putus-putus (Haversine antar-centroid) ke 3 kecamatan rekomendasi
         if (selectedRegion != null && analysisResult != null) {
-            val startPoint = GeoPoint(
-                selectedRegion.centerLatLng.latitude,
-                selectedRegion.centerLatLng.longitude
-            )
             for (rec in analysisResult.recommendations) {
-                val endPoint = GeoPoint(
-                    rec.region.centerLatLng.latitude,
-                    rec.region.centerLatLng.longitude
-                )
                 val connector = Polyline(mapView).apply {
-                    setPoints(listOf(startPoint, endPoint))
-                    outlinePaint.color = android.graphics.Color.parseColor("#1565C0")
-                    outlinePaint.strokeWidth = 6f
+                    setPoints(listOf(selectedRegion.centroid, rec.region.centroid))
+                    outlinePaint.color = "#1565C0".toColorInt()
+                    outlinePaint.strokeWidth = 5.5f
                     outlinePaint.strokeCap = Paint.Cap.ROUND
                     outlinePaint.pathEffect = DashPathEffect(floatArrayOf(18f, 14f), 0f)
                     title = "${selectedRegion.name} ↔ ${rec.region.name}"
                     snippet = String.format(Locale.getDefault(), "Jarak Haversine: %.2f km", rec.distanceKm)
                 }
+                dynamicOverlays.add(connector)
                 mapView.overlays.add(connector)
             }
         }
 
-        // 4. Marker pusat wilayah (nama & status warna)
+        // 3. Tambahkan badge label pada centroid setiap kecamatan
         for (region in regions) {
             val status = regionStatuses[region.id] ?: DensityStatus.BELOW_AVERAGE
             val isSelected = selectedRegion?.id == region.id
@@ -226,57 +250,55 @@ fun MapScreen(
                 ?.firstOrNull { it.region.id == region.id }
                 ?.distanceKm
 
-            val bgColor = when {
-                status == DensityStatus.ABOVE_AVERAGE -> android.graphics.Color.parseColor("#D32F2F")
-                else -> android.graphics.Color.parseColor("#2E7D32")
+            val bgColor = if (status == DensityStatus.ABOVE_AVERAGE) {
+                "#D32F2F".toColorInt()
+            } else {
+                "#2E7D32".toColorInt()
             }
 
+            val shortName = region.name.removePrefix("Kecamatan ").trim()
             val badgeText = when {
-                isSelected -> "★ ${region.name.removePrefix("Desa ").removePrefix("Kelurahan ")}"
+                isSelected -> "★ $shortName"
                 isRecommended && recDistance != null ->
-                    "${region.name.removePrefix("Desa ").removePrefix("Kelurahan ")} (${String.format(Locale.US, "%.1f", recDistance)} km)"
-                else -> region.name.removePrefix("Desa ").removePrefix("Kelurahan ")
+                    "$shortName (${String.format(Locale.US, "%.1f", recDistance)} km)"
+                else -> shortName
             }
 
             val marker = Marker(mapView).apply {
-                position = GeoPoint(region.centerLatLng.latitude, region.centerLatLng.longitude)
+                position = region.centroid
                 title = region.name
-                snippet = "${status.label} • ${region.density.toInt()} jiwa/km²"
+                snippet = "${status.label} • ${region.density.roundToInt()} jiwa/km²"
                 setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                 icon = createRegionBadgeDrawable(
                     context = context,
                     label = badgeText,
                     bgColor = bgColor,
-                    isHighlighted = isSelected || isRecommended
+                    isSelected = isSelected,
+                    isRecommended = isRecommended
                 )
                 setOnMarkerClickListener { _, _ ->
-                    onRegionClick(region)
+                    latestOnRegionClick(region)
                     true
                 }
             }
+            dynamicOverlays.add(marker)
             mapView.overlays.add(marker)
         }
 
         mapView.invalidate()
     }
 
-    // Animasi kamera saat user memilih desa dari Bottom Sheet / kartu rekomendasi
+    // Animasi kamera menuju centroid kecamatan yang dipilih (misal saat klik kartu rekomendasi)
     LaunchedEffect(cameraMoveRequestId) {
         if (cameraMoveRequestId > 0L && cameraTargetRegion != null) {
-            val targetGeo = GeoPoint(
-                cameraTargetRegion.centerLatLng.latitude,
-                cameraTargetRegion.centerLatLng.longitude
-            )
-            mapView.controller.animateTo(targetGeo, 14.3, 650L)
+            mapView.controller.animateTo(cameraTargetRegion.centroid, 12.2, 650L)
         }
     }
 
-    // Zoom bounding box agar seluruh 10 poligon wilayah terlihat di layar
+    // Zoom bounding box agar seluruh 15 kecamatan Kabupaten Bandung tampil utuh di peta
     LaunchedEffect(fitAllRequestId, regions) {
         if (fitAllRequestId > 0L && regions.isNotEmpty()) {
-            val allGeoPoints = regions.flatMap { r ->
-                r.polygonPoints.map { GeoPoint(it.latitude, it.longitude) }
-            }
+            val allGeoPoints = regions.flatMap { it.polygons.flatten() }
             if (allGeoPoints.size >= 2) {
                 mapView.post {
                     try {
@@ -285,8 +307,8 @@ fun MapScreen(
                         val minLng = allGeoPoints.minOf { it.longitude }
                         val maxLng = allGeoPoints.maxOf { it.longitude }
 
-                        val latPad = (maxLat - minLat).coerceAtLeast(0.01) * 0.22
-                        val lngPad = (maxLng - minLng).coerceAtLeast(0.01) * 0.18
+                        val latPad = (maxLat - minLat).coerceAtLeast(0.02) * 0.14
+                        val lngPad = (maxLng - minLng).coerceAtLeast(0.02) * 0.12
 
                         val box = BoundingBox(
                             maxLat + latPad,
@@ -294,10 +316,10 @@ fun MapScreen(
                             minLat - latPad,
                             minLng - lngPad
                         )
-                        mapView.zoomToBoundingBox(box, true, 60)
-                    } catch (e: Exception) {
-                        mapView.controller.setCenter(GeoPoint(-6.8780, 107.6260))
-                        mapView.controller.setZoom(13.0)
+                        mapView.zoomToBoundingBox(box, true, 48)
+                    } catch (_: Exception) {
+                        mapView.controller.setCenter(GeoPoint(-7.0350, 107.7650))
+                        mapView.controller.setZoom(11.3)
                     }
                 }
             }
@@ -354,23 +376,24 @@ private fun MapControls(
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer
             ) {
-                Icon(Icons.Default.CenterFocusStrong, contentDescription = "Tampilkan Semua Wilayah")
+                Icon(Icons.Default.CenterFocusStrong, contentDescription = "Tampilkan 15 Kecamatan")
             }
         }
     }
 }
 
 /**
- * Membuat label badge ringkas di pusat setiap poligon wilayah pada peta OSMDroid.
+ * Membuat label badge ringkas di centroid masing-masing kecamatan.
  */
 private fun createRegionBadgeDrawable(
     context: Context,
     label: String,
     bgColor: Int,
-    isHighlighted: Boolean
+    isSelected: Boolean,
+    isRecommended: Boolean
 ): Drawable {
     val density = context.resources.displayMetrics.density
-    val textSizePx = (if (isHighlighted) 11.5f else 10f) * density
+    val textSizePx = (if (isSelected || isRecommended) 11f else 9.5f) * density
     val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = android.graphics.Color.WHITE
         textSize = textSizePx
@@ -379,10 +402,10 @@ private fun createRegionBadgeDrawable(
     }
 
     val textWidth = textPaint.measureText(label)
-    val horizontalPad = 10f * density
-    val verticalPad = 5f * density
-    val width = (textWidth + horizontalPad * 2).toInt().coerceAtLeast((40 * density).toInt())
-    val height = (textSizePx + verticalPad * 2).toInt().coerceAtLeast((22 * density).toInt())
+    val horizontalPad = 8f * density
+    val verticalPad = 4f * density
+    val width = (textWidth + horizontalPad * 2).toInt().coerceAtLeast((36 * density).toInt())
+    val height = (textSizePx + verticalPad * 2).toInt().coerceAtLeast((20 * density).toInt())
 
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
@@ -391,14 +414,18 @@ private fun createRegionBadgeDrawable(
         color = bgColor
         style = Paint.Style.FILL
     }
-    val rect = android.graphics.RectF(2f, 2f, width - 2f, height - 2f)
+    val rect = RectF(2f, 2f, width - 2f, height - 2f)
     val cornerRadius = height / 2f
     canvas.drawRoundRect(rect, cornerRadius, cornerRadius, bgPaint)
 
     val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (isHighlighted) android.graphics.Color.YELLOW else android.graphics.Color.WHITE
+        color = when {
+            isSelected -> android.graphics.Color.YELLOW
+            isRecommended -> "#90CAF9".toColorInt()
+            else -> android.graphics.Color.WHITE
+        }
         style = Paint.Style.STROKE
-        strokeWidth = (if (isHighlighted) 2.5f else 1.5f) * density
+        strokeWidth = (if (isSelected) 2.5f else 1.5f) * density
     }
     canvas.drawRoundRect(rect, cornerRadius, cornerRadius, strokePaint)
 

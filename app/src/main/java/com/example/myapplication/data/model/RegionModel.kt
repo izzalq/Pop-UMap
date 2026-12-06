@@ -1,62 +1,56 @@
 package com.example.myapplication.data.model
 
-import com.google.gson.annotations.SerializedName
+import org.osmdroid.util.GeoPoint
 
 /**
- * Representasi titik koordinat geografis (Latitude & Longitude).
- */
-data class LatLngPoint(
-    @SerializedName("lat") val latitude: Double,
-    @SerializedName("lng") val longitude: Double
-)
-
-/**
- * Model data wilayah/desa untuk pemetaan demografi & analisis pemerataan penduduk.
+ * Model data wilayah kecamatan dari GeoJSON untuk pemetaan kepadatan penduduk
+ * dan rekomendasi pemerataan wilayah Kabupaten Bandung.
  */
 data class Region(
-    @SerializedName("id") val id: String,
-    @SerializedName("name") val name: String,
-    @SerializedName("description") val description: String,
-    @SerializedName("area_km2") val areaKm2: Double,
-    @SerializedName("population") val population: Int,
-    @SerializedName("center_lat_lng") val centerLatLng: LatLngPoint,
-    @SerializedName("polygon_points") val polygonPoints: List<LatLngPoint>
+    val id: String,
+    val name: String,
+    val description: String,
+    val areaKm2: Double,
+    val population: Int,
+    val polygons: List<List<GeoPoint>>,
+    val centroid: GeoPoint,
+    val kodeKec: String = ""
 ) {
     /**
-     * Properti terhitung kepadatan penduduk (jiwa per km²).
+     * Kepadatan penduduk terhitung (jiwa per km²).
      */
     val density: Double
         get() = if (areaKm2 > 0.0) population / areaKm2 else 0.0
 }
 
 /**
- * Status perbandingan kepadatan wilayah terhadap rata-rata keseluruhan.
+ * Status perbandingan kepadatan kecamatan terhadap rata-rata 15 kecamatan.
  */
 enum class DensityStatus(
     val label: String,
-    val shortLabel: String,
     val badgeColorHex: String,
     val polygonFillHex: String,
+    val polygonSelectedFillHex: String,
     val polygonStrokeHex: String
 ) {
     ABOVE_AVERAGE(
         label = "Di Atas Rata-Rata (Padat)",
-        shortLabel = "Padat",
         badgeColorHex = "#E53935",
-        polygonFillHex = "#59E53935",
+        polygonFillHex = "#55E53935",
+        polygonSelectedFillHex = "#8CE65100",
         polygonStrokeHex = "#C62828"
     ),
     BELOW_AVERAGE(
         label = "Di Bawah Rata-Rata (Lengang)",
-        shortLabel = "Lengang",
         badgeColorHex = "#2E7D32",
-        polygonFillHex = "#5943A047",
+        polygonFillHex = "#552E7D32",
+        polygonSelectedFillHex = "#8C1B5E20",
         polygonStrokeHex = "#1B5E20"
     )
 }
 
 /**
- * Ringkasan rata-rata keseluruhan dari seluruh wilayah yang dianalisis.
+ * Rata-rata keseluruhan dari 15 kecamatan Kabupaten Bandung.
  */
 data class RegionalAverages(
     val averageDensity: Double,
@@ -67,7 +61,7 @@ data class RegionalAverages(
 )
 
 /**
- * Rekomendasi desa/wilayah sekitar berdasarkan perhitungan jarak Haversine.
+ * Rekomendasi kecamatan tetangga terdekat berdasarkan rumus Haversine antar-centroid.
  */
 data class RegionRecommendation(
     val region: Region,
@@ -78,12 +72,14 @@ data class RegionRecommendation(
 )
 
 /**
- * Hasil lengkap analisis demografi dan rekomendasi pemerataan untuk wilayah terpilih.
+ * Hasil lengkap analisis demografi dan rekomendasi pemerataan untuk kecamatan terpilih.
  */
 data class RegionAnalysisResult(
     val selectedRegion: Region,
     val status: DensityStatus,
     val averages: RegionalAverages,
+    val densityDiffPercent: Double,
+    val populationDiffPercent: Double,
     val densityRatioToAverage: Double,
     val populationRatioToAverage: Double,
     val summaryTitle: String,

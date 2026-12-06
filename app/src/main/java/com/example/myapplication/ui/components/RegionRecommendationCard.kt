@@ -33,14 +33,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.toColorInt
 import com.example.myapplication.data.model.DensityStatus
 import com.example.myapplication.data.model.RegionRecommendation
 import java.text.NumberFormat
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
- * Kartu rekomendasi desa/wilayah sekitar yang dapat diklik untuk langsung memindahkan
- * kamera peta OSMDroid ke desa tersebut.
+ * Kartu rekomendasi kecamatan sekitar yang dapat diklik untuk langsung mengarahkan
+ * kamera peta OSMDroid ke centroid kecamatan tersebut.
  */
 @Composable
 fun RegionRecommendationCard(
@@ -50,8 +52,8 @@ fun RegionRecommendationCard(
 ) {
     val statusColor = remember(recommendation.status) {
         try {
-            Color(android.graphics.Color.parseColor(recommendation.status.badgeColorHex))
-        } catch (e: Exception) {
+            Color(recommendation.status.badgeColorHex.toColorInt())
+        } catch (_: Exception) {
             if (recommendation.status == DensityStatus.ABOVE_AVERAGE) {
                 Color(0xFFE53935)
             } else {
@@ -60,7 +62,9 @@ fun RegionRecommendationCard(
         }
     }
 
-    val numberFormat = remember { NumberFormat.getNumberInstance(Locale("id", "ID")) }
+    val numberFormat = remember {
+        NumberFormat.getNumberInstance(Locale.forLanguageTag("id-ID"))
+    }
     val region = recommendation.region
 
     Card(
@@ -114,7 +118,7 @@ fun RegionRecommendationCard(
                     }
                 }
 
-                // Jarak Haversine
+                // Jarak Haversine antar-centroid
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer
@@ -150,7 +154,6 @@ fun RegionRecommendationCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Ringkasan angka demografi & CTA Fokus Peta
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -158,8 +161,8 @@ fun RegionRecommendationCard(
             ) {
                 Text(
                     text = "${numberFormat.format(region.population)} jiwa • ${
-                        String.format(Locale.getDefault(), "%.1f", region.areaKm2)
-                    } km² • ${numberFormat.format(region.density.toInt())}/km²",
+                        String.format(Locale.getDefault(), "%.2f", region.areaKm2)
+                    } km² • ${numberFormat.format(region.density.roundToInt())}/km²",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = FontWeight.Medium

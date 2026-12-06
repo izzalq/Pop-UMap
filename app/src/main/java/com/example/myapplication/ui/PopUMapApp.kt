@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -42,18 +43,20 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Layar Utama Aplikasi Pemetaan Demografi & Rekomendasi Pemerataan Wilayah (TrackSum).
- * Mengintegrasikan peta poligon OSMDroid di latar belakang dengan BottomSheet analisis
- * perbandingan kepadatan wilayah dan rekomendasi desa sekitar.
+ * Layar Utama Aplikasi POP-u Map (Population Maps) untuk pemetaan kepadatan wilayah
+ * dan rekomendasi pemerataan penduduk di 15 kecamatan Kabupaten Bandung.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TrackSumApp() {
-    val viewModel: MainViewModel = viewModel(factory = MainViewModelFactory())
+fun PopUMapApp() {
+    val context = LocalContext.current
+    val viewModel: MainViewModel = viewModel(factory = MainViewModelFactory(context = context))
     val uiState by viewModel.uiState.collectAsState()
     val scaffoldState = rememberBottomSheetScaffoldState()
     val snackbarHostState = remember { SnackbarHostState() }
-    val numberFormat = remember { NumberFormat.getNumberInstance(Locale("id", "ID")) }
+    val numberFormat = remember {
+        NumberFormat.getNumberInstance(Locale.forLanguageTag("id-ID"))
+    }
 
     LaunchedEffect(viewModel) {
         viewModel.userMessage.collectLatest { message ->
@@ -61,21 +64,30 @@ fun TrackSumApp() {
         }
     }
 
+    // Buka/perluas Bottom Sheet saat pengguna mengklik poligon kecamatan di peta
+    LaunchedEffect(uiState.sheetUpdateRequestId) {
+        if (uiState.sheetUpdateRequestId > 0L) {
+            scaffoldState.bottomSheetState.expand()
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         BottomSheetScaffold(
             scaffoldState = scaffoldState,
-            sheetPeekHeight = 250.dp,
+            sheetPeekHeight = 230.dp,
             sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             sheetShadowElevation = 12.dp,
             sheetContent = {
                 RegionBottomSheetContent(
+                    isLoading = uiState.isLoading,
+                    errorMessage = uiState.errorMessage,
                     regions = uiState.filteredRegions,
                     regionStatuses = uiState.regionStatuses,
                     selectedRegion = uiState.selectedRegion,
                     analysisResult = uiState.analysisResult,
                     searchQuery = uiState.searchQuery,
                     onSearchQueryChange = viewModel::onSearchQueryChange,
-                    onSelectRegion = { region -> viewModel.selectRegion(region, moveCamera = true) },
+                    onSelectRegion = { region -> viewModel.selectRegion(region, moveCamera = true, openSheet = true) },
                     onRecommendationClick = viewModel::onRecommendationClick
                 )
             },
@@ -94,12 +106,11 @@ fun TrackSumApp() {
                     cameraTargetRegion = uiState.cameraTargetRegion,
                     cameraMoveRequestId = uiState.cameraMoveRequestId,
                     fitAllRequestId = uiState.fitAllRequestId,
-                    onRegionClick = { region -> viewModel.selectRegion(region, moveCamera = true) },
-                    onMapTap = viewModel::onMapTap,
+                    onRegionClick = { region -> viewModel.selectRegion(region, moveCamera = true, openSheet = true) },
                     onFitAllClick = viewModel::fitAllRegions
                 )
 
-                // Kartu Legenda Mengambang & Rata-Rata Wilayah
+                // Kartu Legenda Mengambang & Rata-Rata 15 Kecamatan
                 uiState.averages?.let { averages ->
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -113,6 +124,12 @@ fun TrackSumApp() {
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            Text(
+                                text = "POP-u Map • Kab. Bandung",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                             Text(
                                 text = "Rata-Rata: ${numberFormat.format(averages.averageDensity.roundToInt())} jiwa/km²",
                                 style = MaterialTheme.typography.labelMedium,
